@@ -151,7 +151,7 @@
 
         var razorpay_options = {
             "key":         '<?php echo $this->keyId; ?>',
-            "currency":    'INR',
+            "currency":    '<?php echo $this->currency; ?>',
             "image":       '<?php echo $logoImage; ?>',
             "name":        '<?php echo $companyName; ?>',
         <?php if ($this->from == 'invoice') { ?>
