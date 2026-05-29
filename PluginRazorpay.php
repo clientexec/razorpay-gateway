@@ -254,6 +254,7 @@ class PluginRazorpay extends GatewayPlugin
 
         $this->view->invoiceId = $args['invoiceId'];
         $this->view->keyId = $keyId;
+        $this->view->currency = $args['currency'];
         if ($args['from'] != 'signup') {
             $this->view->amount = $amount;
         }
