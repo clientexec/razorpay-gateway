@@ -1,5 +1,6 @@
 <input type="hidden" id="razorpay_payment_id" name="razorpay_plugincustomfields[razorpay_payment_id]" value="">
 <input type="hidden" id="razorpay_signature" name="razorpay_plugincustomfields[razorpay_signature]" value="">
+<input type="hidden" id="razorpay_skip_captcha" name="razorpay_plugincustomfields[razorpay_skip_captcha]" value="0">
 
 <script data-cfasync="false" src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <?php if ($this->from == 'signup') { ?>
@@ -12,6 +13,8 @@
     var razorpay_rzp;
 
     $('.razorpayButton').on('click', function(e) {
+        e.preventDefault();
+
         <?php if ($this->from == 'signup') { ?>
             if ($('.razorpayButton').hasClass('disabled')) {
                 return;
@@ -20,24 +23,22 @@
             var password_validated = true;
 
             <?php if (!$this->loggedIn) { ?>
-                $('.parsley-error-list.help-block').parent().removeClass('has-error');
-                $('.parsley-error-list.help-block').remove();
-                e.preventDefault();
+                $('.password-strength-error').remove();
+                $('#password').parent().removeClass('has-error');
 
                 //let's validate remote data
                 if ($('#password').length > 0) {
-                    if ($.trim($('#password').val()) == "") return;
                     $.ajax({
                         type: "POST",
                         data: {"password": $('#password').val()},
                         url: 'index.php?controller=signup&fuse=admin&action=testpasswordstrength',
                         async: false,
                         success : function(response) {
-                            json = clientexec.parseResponse(response);
+                            const json = clientexec.parseResponse(response);
                             if (!json.valid) {
                                 password_validated = false;
                                 $('#password').parent().addClass('has-error');
-                                $('#password').after('<span class="help-block parsley-error-list">'+json.errorMessage+'</span>');
+                                $('#password').after('<span class="help-block password-strength-error">'+json.errorMessage+'</span>');
                                 $('#password').get(0).scrollIntoView();
                             }
                         }
@@ -45,7 +46,18 @@
                 }
             <?php } ?>
 
-            if (password_validated && $('#submitForm').parsley('validate')) {
+            var parsleyForm = $('#submitForm').parsley({
+                excluded: 'input[type=button], input[type=submit], input[type=reset], :hidden'
+            });
+            var form_validated = parsleyForm.validate();
+
+
+
+            if (password_validated && form_validated) {
+                if (Math.round(parseFloat(document.getElementById('totalPay_raw').value) * 100) !== <?php echo (int)$this->amount; ?>) {
+                    alert('The signup total has changed. Please refresh the checkout before paying.');
+                    return;
+                }
         <?php } ?>
 
         <?php
@@ -160,7 +172,8 @@
             "order_id":    '<?php echo $this->razorpayOrderId; ?>',
         <?php } elseif ($this->from == 'signup') { ?>
             "description": '<?php echo $this->user->lang("New Order");?>',
-            "amount":      Math.round(document.getElementById("totalPay_raw").value * 100),  // paise
+            "amount":      <?php echo (int)$this->amount; ?>,
+            "order_id":    <?php echo json_encode($this->razorpayOrderId); ?>,
         <?php } ?>
 
             "prefill": {
@@ -206,6 +219,7 @@
             document.getElementById('razorpay_signature').value = response.razorpay_signature;
 
             <?php if ($this->from == 'invoice' || $this->from == 'signup') { ?>
+                document.getElementById('razorpay_skip_captcha').value = "1";
                 $('#submitButton').click();
             <?php } ?>
         };
@@ -227,14 +241,98 @@
 
         razorpay_rzp = new Razorpay(razorpay_options);
 
+        <?php if ($this->from == 'invoice') { ?>
+            $.ajax({
+                type: 'POST',
+                url: 'index.php?fuse=billing&action=fraudcheck',
+                dataType: 'json',
+                data: {
+                    params: {
+                        actionType: 'singlepayment',
+                        plugin: 'razorpay',
+                        invoiceId: '<?php echo (int)$this->invoiceId; ?>'
+                    }
+                },
+                success: function(response) {
+                    if (response.fraudCheckPassed) {
+                        // Open Handler
+                        razorpayOpenHandler();
+                    } else {
+                        window.location.href = '<?php echo CE_Lib::getSoftwareURL() . "/index.php?fuse=billing&cancel=1&controller=invoice&view=invoice&id=" . $this->invoiceId; ?>'
+                    }
+                },
+                error: function() {
+                    alert('<?php echo $this->user->lang("There was an error validating the payment."); ?>');
+                }
+            });
+        <?php } elseif ($this->from == 'signup') { ?>
+            razorpay_ccNumber = document.getElementById(`razorpay_ccNumber`);
+            const myElements = {};
+
+            myElements[`totalPay_raw`] = Math.round(
+                parseFloat(document.getElementById('totalPay_raw').value) * 100
+            );
+
+            <?php if (!$this->loggedIn) { ?>
+                const fieldIds = [
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeEMAIL); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeFIRSTNAME); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeLASTNAME); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeADDRESS); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeCITY); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeSTATE); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeCOUNTRY); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeZIPCODE); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typePHONENUMBER); ?>',
+                    '<?php echo $this->user->getCustomFieldsObj()->_getCustomFieldIdByType(typeORGANIZATION); ?>'
+                ];
+
+                fieldIds.forEach(id => {
+                    const element = document.getElementById(`CT_${id}`);
+                    // If the element exists, get its value; otherwise, default to an empty string
+                    myElements[`CT_${id}`] = element?.value ?? '';
+                });
+
+                myElements[`paymentMethod`] = 'razorpay';
+                myElements[`razorpay_ccNumber`] = razorpay_ccNumber?.value ?? '';
+                myElements[`selectedcurrency`] = '<?php echo $this->Currency; ?>';
+                myElements[`currency`] = '<?php echo $this->Currency; ?>';
+            <?php } else { ?>
+                myElements[`actionType`] = 'singlepayment';
+                myElements[`plugin`] = 'razorpay';
+                myElements[`cc_num`] = razorpay_ccNumber?.value ?? '';
+                myElements[`clientId`] = '<?php echo $this->user->getId(); ?>';
+            <?php } ?>
+
+            $.ajax({
+                type: 'POST',
+                url: 'index.php?fuse=billing&action=fraudcheck',
+                dataType: 'json',
+                data: {
+                    params: myElements
+                },
+                success: function(response) {
+                    if (response.fraudCheckPassed) {
+                        // Open Handler
+                        razorpayOpenHandler();
+                    } else {
+                        //Complete the order but avoid charging
+                        document.getElementById('razorpay_skip_captcha').value = "0";
+                        $('#submitButton').click();
+                    }
+                },
+                error: function() {
+                    alert('<?php echo $this->user->lang("There was an error validating the payment."); ?>');
+                }
+            });
+        <?php } else { ?>
         // Open Handler
-        razorpayOpenHandler();
+            razorpayOpenHandler();
+        <?php } ?>
 
         <?php if ($this->from == 'signup') { ?>
             }
         <?php } ?>
-
-        e.preventDefault();
     });
 
     function razorpayOpenHandler() {

@@ -77,7 +77,7 @@ class PluginRazorpay extends GatewayPlugin
     {
         $keyId = $params["plugin_razorpay_Key Id"];
         $keySecret = $params["plugin_razorpay_Key Secret"];
-        $invoice_id = $params['invoiceNumber'];
+        $invoice_id = isset($params['invoiceNumber']) ? $params['invoiceNumber'] : 0;
         try {
             $api = new Api($keyId, $keySecret);
         } catch (Exception $e) {
@@ -109,86 +109,89 @@ class PluginRazorpay extends GatewayPlugin
             $cPlugin->PaymentAccepted($priceRefunded, "Razorpay refund of {$priceRefunded} was successfully processed.", $razorpayRefundId);
             return array('AMOUNT' => $priceRefunded);
         } else {
-            $success = true;
-
-            $error = "Payment Failed";
-            $razorpay_payment_id = $params['plugincustomfields']['razorpay_payment_id'];
-            $razorpay_signature = $params['plugincustomfields']['razorpay_signature'];
-
-            if (empty($razorpay_payment_id) === false) {
-                $keyId = $this->settings->get("plugin_razorpay_Key Id");
-                $keySecret = $this->settings->get("plugin_razorpay_Key Secret");
-                try {
-                    $api = new Api($keyId, $keySecret);
-                } catch (Exception $e) {
-                    return $this->user->lang("There was an error with Razorpay.")." ".$e->getMessage();
-                }
-
-                //Recover the razorpay_order_id so that we can verify the callback
-                $invoice = new Invoice($invoice_id);
-                if ($params['isSignup'] == 1) {
-                    $razorpayOrderId = $invoice->m_ProcessorID;
-
-                    if ($razorpayOrderId != '') {
-                        try {
-                            // Please note that the razorpay order ID must come from a trusted source
-                            // (could be database or something else)
-                            $attributes = array(
-                                'razorpay_order_id'   => $razorpayOrderId,
-                                'razorpay_payment_id' => $razorpay_payment_id,
-                                'razorpay_signature'  => $razorpay_signature
-                            );
-
-                            $api->utility->verifyPaymentSignature($attributes);
-                        } catch (SignatureVerificationError $e) {
-                            $success = false;
-                            $error = 'Razorpay Error : ' . $e->getMessage();
-                        }
-                    }
-                }
-            } else {
-                $success = false;
-            }
-
+            $success = false;
+            $error = 'Payment verification failed';
+            $fields = isset($params['plugincustomfields']) && is_array($params['plugincustomfields']) ? $params['plugincustomfields'] : array();
+            $razorpay_payment_id = isset($fields['razorpay_payment_id']) ? trim($fields['razorpay_payment_id']) : '';
+            $razorpay_signature = isset($fields['razorpay_signature']) ? trim($fields['razorpay_signature']) : '';
             $cPlugin = new Plugin($invoice_id, 'razorpay', $this->user);
-            $cPlugin->m_TransactionID = $razorpay_payment_id;
             $cPlugin->setAction('charge');
 
-            if ($success === true) {
-                try {
-                    $payment = $api->payment->fetch($razorpay_payment_id); // Returns a particular payment
-                    $pricePaid = sprintf("%01.2f", round(($payment->amount / 100), 2)); // paise in rupees
-
-                    // If payment is authorized but not captured, capture it
-                    if ($payment->status === 'authorized') {
-                        try {
-                            $payment->capture(array(
-                                'amount'   => $payment->amount,
-                                'currency' => $payment->currency
-                            ));
-
-                            // Refetch to confirm capture
-                            $payment = $api->payment->fetch($razorpay_payment_id);
-
-                            if ($payment->status !== 'captured') {
-                                throw new Exception('Payment capture failed');
-                            }
-                        } catch (Exception $e) {
-                            $success = false;
-                            $error = 'Razorpay Error : Capture failed - ' . $e->getMessage();
-                        }
-                    }
-                } catch (Exception $e) {
-                    $pricePaid = $params['invoiceTotal'];
+            try {
+                if ($razorpay_payment_id === '' || $razorpay_signature === '') {
+                    throw new Exception('Missing Razorpay payment credentials');
                 }
-
+                $isSignup = !empty($params['isSignup']);
+                if ($isSignup) {
+                    $session = isset($this->session) && $this->session instanceof Zend_Session_Namespace
+                        ? $this->session : Zend_Registry::get('session');
+                    $signupOrder = isset($session->razorpay_signup_order) ? $session->razorpay_signup_order : null;
+                    if (!is_array($signupOrder) || empty($signupOrder['id']) || !empty($signupOrder['used'])) {
+                        throw new Exception('No active Razorpay signup order');
+                    }
+                    $razorpayOrderId = (string)$signupOrder['id'];
+                } else {
+                    $invoice = new Invoice($invoice_id);
+                    $razorpayOrderId = trim((string)$invoice->m_ProcessorID);
+                }
+                if ($razorpayOrderId === '' || strpos($razorpayOrderId, 'order_') !== 0) {
+                    throw new Exception('No trusted Razorpay order is associated with this invoice');
+                }
+                $api->utility->verifyPaymentSignature(array(
+                    'razorpay_order_id' => $razorpayOrderId,
+                    'razorpay_payment_id' => $razorpay_payment_id,
+                    'razorpay_signature' => $razorpay_signature
+                ));
+                if ($cPlugin->TransExists($razorpay_payment_id)) {
+                    throw new Exception('Razorpay payment has already been processed');
+                }
+                $payment = $api->payment->fetch($razorpay_payment_id);
+                if ((string)$payment->order_id !== $razorpayOrderId) {
+                    throw new Exception('Payment belongs to another order');
+                }
+                if (isset($params['currency']) && strtoupper((string)$payment->currency) !== strtoupper((string)$params['currency'])) {
+                    throw new Exception('Payment currency mismatch');
+                }
+                $order = $api->order->fetch($razorpayOrderId);
+                if ((string)$order->currency !== (string)$payment->currency ||
+                    (int)$order->amount !== (int)$payment->amount ||
+                    (int)$payment->amount <= 0) {
+                    throw new Exception('Payment amount does not match the order');
+                }
+                if ($isSignup) {
+                    if ((int)$signupOrder['amount'] !== (int)$order->amount ||
+                        strtoupper((string)$signupOrder['currency']) !== strtoupper((string)$order->currency)) {
+                        throw new Exception('Signup order amount or currency mismatch');
+                    }
+                    if (!isset($params['invoiceTotal']) ||
+                        (int)round((float)$params['invoiceTotal'] * 100) !== (int)$signupOrder['amount']) {
+                        throw new Exception('Signup total changed; a new Razorpay order is required');
+                    }
+                }
+                if ($payment->status === 'authorized') {
+                    $payment->capture(array('amount' => $payment->amount, 'currency' => $payment->currency));
+                    $payment = $api->payment->fetch($razorpay_payment_id);
+                }
+                if ($payment->status !== 'captured' ||
+                    (string)$payment->order_id !== $razorpayOrderId ||
+                    (int)$payment->amount !== (int)$order->amount) {
+                    throw new Exception('Payment is not captured or does not match the order');
+                }
+                if ($cPlugin->TransExists($razorpay_payment_id)) {
+                    throw new Exception('Razorpay payment has already been processed');
+                }
+                $pricePaid = sprintf('%01.2f', $payment->amount / 100);
+                $cPlugin->m_TransactionID = $razorpay_payment_id;
                 $cPlugin->setAmount($pricePaid);
-
-                $transaction = "Razorpay Payment of {$pricePaid} was accepted";
-                $cPlugin->PaymentAccepted($pricePaid, $transaction);
-            } else {
-                $transaction = "Payment rejected - Reason: ".$error;
-                $cPlugin->PaymentRejected($transaction, false);
+                $cPlugin->PaymentAccepted($pricePaid, "Razorpay Payment of {$pricePaid} was accepted", $razorpay_payment_id);
+                if ($isSignup) {
+                    $signupOrder['used'] = true;
+                    $session->razorpay_signup_order = $signupOrder;
+                }
+                $success = true;
+            } catch (Exception $e) {
+                $error = 'Razorpay Error : ' . $e->getMessage();
+                $cPlugin->PaymentRejected('Payment rejected - Reason: ' . $error, false);
             }
 
             //Need to check to see if user is coming from signup
@@ -230,23 +233,31 @@ class PluginRazorpay extends GatewayPlugin
         try {
             $api = new Api($keyId, $keySecret);
 
-            if ($args['from'] != 'signup') {
-                // We create a razorpay order using orders api
-                // Docs: https://docs.razorpay.com/docs/orders
-                $orderData = array(
-                    'receipt'         => $args['invoiceId'],
-                    'amount'          => sprintf("%01.2f", round($args['invoiceBalanceDue'], 2)) * 100, // rupees in paise
-                    'currency'        => $args['currency'],
-                    'payment_capture' => 1 // auto capture
-                );
-                $razorpayOrder = $api->order->create($orderData);
-                $razorpayOrderId = $razorpayOrder['id'];
+            $amount = (int)round((float)$args['invoiceBalanceDue'] * 100);
 
-                //Save the razorpay_order_id so that we can verify the callback
+            if ($amount <= 0 || empty($args['currency'])) {
+                throw new Exception('Invalid Razorpay order amount or currency');
+            }
+            $orderData = array(
+                'receipt' => $args['from'] == 'signup' ? uniqid('ce_', true) : (string)$args['invoiceId'],
+                'amount' => $amount,
+                'currency' => $args['currency']
+            );
+            $razorpayOrder = $api->order->create($orderData);
+            $razorpayOrderId = $razorpayOrder['id'];
+
+            if ($args['from'] == 'signup') {
+                $session = isset($this->session) && $this->session instanceof Zend_Session_Namespace
+                    ? $this->session : Zend_Registry::get('session');
+                $session->razorpay_signup_order = array(
+                    'id' => $razorpayOrderId,
+                    'amount' => $amount,
+                    'currency' => $args['currency'],
+                    'used' => false
+                );
+            } else {
                 $invoice = new Invoice($args['invoiceId']);
                 $invoice->SetProcessorID($razorpayOrderId);
-
-                $amount = $orderData['amount'];
             }
         } catch (Exception $e) {
             return $this->user->lang("There was an error with Razorpay.")." ".$e->getMessage();
@@ -255,18 +266,14 @@ class PluginRazorpay extends GatewayPlugin
         $this->view->invoiceId = $args['invoiceId'];
         $this->view->keyId = $keyId;
         $this->view->currency = $args['currency'];
-        if ($args['from'] != 'signup') {
-            $this->view->amount = $amount;
-        }
+        $this->view->amount = $amount;
         $this->view->logoImage = $this->getVariable('Razorpay Logo Image URL');
         if ($this->view->logoImage == '') {
             $SoftwareURL = mb_substr(CE_Lib::getSoftwareURL(), -1, 1) == "//" ? CE_Lib::getSoftwareURL() : CE_Lib::getSoftwareURL()."/";
             $this->view->logoImage = $SoftwareURL.'plugins/gateways/razorpay/logo.png';
         }
         $this->view->companyName = $this->settings->get("Company Name");
-        if ($args['from'] != 'signup') {
-            $this->view->razorpayOrderId = $razorpayOrderId;
-        }
+        $this->view->razorpayOrderId = $razorpayOrderId;
 
         $this->view->from = $args['from'];
         $this->view->termsConditions = $args['termsConditions'];
