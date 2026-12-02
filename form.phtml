@@ -80,16 +80,16 @@
             $state = '';
             $zipCode = '';
             $country = '';
-            if (isset($this->user)) {
-                $firstName = str_replace("'", "\\'", $this->user->getFirstName());
-                $lastName = str_replace("'", "\\'", $this->user->getLastName());
-                $email = str_replace("'", "\\'", $this->user->getEmail());
-                $phone = str_replace("'", "\\'", $this->user->getPhone());
-                $address = str_replace("'", "\\'", $this->user->getAddress());
-                $city = str_replace("'", "\\'", $this->user->getCity());
-                $state = str_replace("'", "\\'", $this->user->getState());
-                $zipCode = str_replace("'", "\\'", $this->user->getZipCode());
-                $country = str_replace("'", "\\'", $this->user->getCountry(true));
+            if (isset($this->gatewayCustomer)) {
+                $firstName = str_replace("'", "\\'", $this->gatewayCustomer->getFirstName());
+                $lastName = str_replace("'", "\\'", $this->gatewayCustomer->getLastName());
+                $email = str_replace("'", "\\'", $this->gatewayCustomer->getEmail());
+                $phone = str_replace("'", "\\'", $this->gatewayCustomer->getPhone());
+                $address = str_replace("'", "\\'", $this->gatewayCustomer->getAddress());
+                $city = str_replace("'", "\\'", $this->gatewayCustomer->getCity());
+                $state = str_replace("'", "\\'", $this->gatewayCustomer->getState());
+                $zipCode = str_replace("'", "\\'", $this->gatewayCustomer->getZipCode());
+                $country = str_replace("'", "\\'", $this->gatewayCustomer->getCountry(true));
             }
         ?>
 

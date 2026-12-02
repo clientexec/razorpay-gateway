@@ -277,6 +277,8 @@ class PluginRazorpay extends GatewayPlugin
 
         $this->view->from = $args['from'];
         $this->view->termsConditions = $args['termsConditions'];
+        // The client being charged. On the pay-by-link page this is the invoice owner, not the logged-out visitor
+        $this->view->gatewayCustomer = $this->user;
 
         return $this->view->render('form.phtml');
     }
